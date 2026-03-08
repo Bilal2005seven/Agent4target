@@ -303,6 +303,212 @@ Agent4target/
 
 ---
 
+## Running the Web GUI
+
+Agent4Target includes a browser-based graphical interface built with Streamlit. The GUI
+provides the same scoring and knowledge graph functionality as the CLI, but in an
+interactive, point-and-click format — no terminal commands required after launch.
+
+### Prerequisites for the GUI
+
+The same infrastructure requirements apply as for the CLI:
+- Docker Desktop running
+- `docker compose up -d` executed (Neo4j + Redis containers running)
+- KG built: `python main.py build-kg --sources string,pharos,dgidb`
+
+### Install GUI dependencies (one-time)
+
+```bash
+pip install streamlit plotly
+```
+
+These are not included in the base `requirements.txt` to keep the core system lightweight.
+You only need to install them if you intend to use the GUI.
+
+### Launch the GUI
+
+```bash
+streamlit run gui/app.py
+```
+
+Streamlit will print a local URL. Open it in your browser:
+
+```
+  You can now view your Streamlit app in your browser.
+
+  Local URL: http://localhost:8501
+  Network URL: http://192.168.x.x:8501
+```
+
+The GUI will remain running until you press `Ctrl+C` in the terminal. The Neo4j and Redis
+containers must stay running in the background while the GUI is in use.
+
+### The Five Pages
+
+The GUI is organized into five pages, selectable from the left sidebar.
+
+#### Page 1: Score Gene
+
+The main interactive page for scoring a single gene.
+
+- **Gene input field:** Type any human gene symbol (e.g., `EGFR`, `BRAF`, `TP53`) or
+  Ensembl ID (e.g., `ENSG00000146648`).
+- **Drug modality dropdown:** Select `small_molecule`, `monoclonal_antibody`, or `protac`
+  to display the modality-specific score on the gauge chart.
+- **AI explanation checkbox:** When checked, the LLM-generated explanation is shown below
+  the charts. Requires `LLM_API_KEY` to be set in `.env`; otherwise, the rule-based
+  fallback explanation is shown.
+- **Score Gene button:** Runs the full 4-node LangGraph pipeline and displays results.
+
+**What you see after scoring:**
+- A **gauge chart** showing the selected modality score from 0 to 1 (green = high, red = low)
+- A **radar/spider chart** showing all five score dimensions simultaneously (Overall, Small
+  Molecule, Antibody, PROTAC, PageRank)
+- Five **metric tiles** showing numerical values for all scores
+- A coloured **PHAROS TDL badge** (green = Tclin, blue = Tchem, orange = Tbio, grey = Tdark)
+- **Evidence tabs** containing detailed data from each source (see below)
+- A **Download JSON** button to save the full `TargetReport` as a JSON file
+
+**Evidence tabs in detail:**
+- `PPI Network` — table of all PPI neighbors sorted by confidence; Tclin neighbors are
+  highlighted in green; shows total neighbor count and Tclin fraction
+- `Disease Associations` — table of Open Targets disease associations with a horizontal bar
+  chart for the top 10 diseases
+- `Drug Interactions` — table of all drug interactions; approved drugs highlighted green;
+  shows total and approved counts
+- `DepMap` — gene effect mean, number of dependent cell lines, and selectivity flag
+- `Supporting Paths` — the top PPI edges that most support the score (from `supporting_paths`
+  in the `TargetReport`)
+
+#### Page 2: Batch Score
+
+For scoring a list of genes simultaneously.
+
+- **Input method radio:** Choose between pasting a gene list directly into a text area or
+  uploading a `.txt` file (one gene per line).
+- **Gene list text area / file uploader:** Enter or upload the list. Genes can be symbols
+  or Ensembl IDs. One gene per line.
+- **Drug modality dropdown:** Controls which modality score is used for the colored column
+  in the results table.
+- **Parallel workers slider:** Controls how many genes are scored simultaneously (1–8).
+  More workers = faster batch, but higher memory and CPU usage. Default is 4.
+- **Run Batch Scoring button:** Starts the batch. A spinner shows while running.
+
+**Results display:**
+- Summary metrics: total genes, mean score, genes with score ≥ 0.8, genes with approved drugs
+- A **color-coded table** of all results ranked by overall score
+- A **histogram** of the overall score distribution
+- Two download buttons: **Download CSV** for spreadsheet use, **Download JSON** for full
+  `TargetReport` data
+
+**Gene list format:**
+```
+EGFR
+BRAF
+KRAS
+TP53
+MYC
+```
+One gene per line. No header. Blank lines are ignored. Both gene symbols and Ensembl IDs
+are accepted.
+
+**Note on batch size:** Batches larger than 50 genes will trigger a warning because each
+gene requires a PPR computation and potentially API calls. For large batches (hundreds of
+genes), pre-building the KG (`build-kg --sources all`) dramatically speeds up scoring.
+
+#### Page 3: KG Statistics
+
+Displays the current state of the Neo4j knowledge graph.
+
+- **Refresh Statistics button:** Forces a re-query of Neo4j. Statistics are cached for 5
+  minutes to avoid unnecessary database load.
+
+**What is shown:**
+- Four metric tiles: Gene Nodes, Drug Nodes, Disease Nodes, PPI Edges
+- A **TDL bar chart** showing the count of Tclin, Tchem, Tbio, and Tdark genes in the KG,
+  with the same color coding as the TDL badges on the Score Gene page
+- A **full statistics table** with all metrics including Drug-Gene edges, Disease-Gene edges,
+  and per-TDL gene counts
+
+**How to interpret:**
+- If Gene Nodes is 0, the KG has not been built yet — run `python main.py build-kg`
+- If Tclin genes is 0, PHAROS data was not loaded — run `build-kg --sources pharos,...`
+- If PPI Edges is 0, STRING data was not loaded — run `build-kg --sources string,...`
+
+#### Page 4: Health Check
+
+Tests connectivity to all required services.
+
+- **Check Health button:** Runs connectivity tests and displays a green checkmark or red X
+  for each service.
+
+**What is tested:**
+- Neo4j connection (Bolt protocol on port 7687)
+- Redis connection (port 6379)
+- (Additional checks if added in `pipeline/health.py`)
+
+**If a service shows red — fix commands:**
+
+```bash
+# Both Neo4j and Redis are started by Docker Compose
+docker compose up -d
+
+# Wait ~60 seconds for Neo4j to fully initialize, then check again
+
+# If still failing, inspect logs
+docker compose logs neo4j
+docker compose logs redis
+
+# If Docker containers are running but Neo4j isn't ready
+# Check that the Neo4j browser shows a login page at:
+# http://localhost:7474
+```
+
+**Common causes:**
+- Docker Desktop is not running → start Docker Desktop first
+- Port conflict → another process is using port 7474 or 7687 (check with `netstat -an`)
+- Insufficient memory → Neo4j needs ~2 GB RAM; close other applications
+
+#### Page 5: About
+
+A reference page with no interactive elements. Contains:
+- Project description
+- Scoring formula display (LaTeX rendered by Streamlit)
+- Score interpretation tier table
+- Evidence weights table with rationale
+- Data sources table (database names, URLs, data types)
+- DrugnomeAI reference citation
+- Quick CLI reference card
+
+### CLI vs GUI Comparison
+
+| Task | CLI Command | GUI Location |
+|---|---|---|
+| Score one gene | `python main.py score EGFR --explain` | Score Gene page |
+| Score with specific modality | `python main.py score EGFR --modality monoclonal_antibody` | Score Gene page → modality dropdown |
+| Batch score from file | `python main.py score --batch genes.txt --output results.json` | Batch Score page → upload file |
+| View KG statistics | `python main.py kg-stats` | KG Statistics page |
+| Check service health | `python main.py health` | Health Check page |
+| Build the KG | `python main.py build-kg --sources all` | CLI only (no GUI equivalent) |
+| Run benchmarks | `python main.py benchmark` | CLI only |
+| Download full JSON report | Redirected to file via `--output` | Score Gene → Download JSON button |
+| Download batch CSV | Redirected to file via `--output` | Batch Score → Download CSV button |
+
+**When to use the GUI:**
+- Exploring individual genes interactively
+- Presenting results to colleagues without a technical background
+- Visualizing PPI neighborhoods and disease associations
+- Quick sanity checks while developing
+
+**When to use the CLI:**
+- Building the KG (required — no GUI option)
+- Running large batch jobs (hundreds of genes)
+- Automated pipelines and scripting
+- Running benchmarks
+- Environments without a browser (servers, Docker containers)
+
+---
+
 ## Quick Reference Card
 
 ```bash
@@ -317,6 +523,10 @@ python main.py build-kg --sources string,pharos,dgidb
 # Score
 python main.py score EGFR --explain
 python main.py score --batch genes.txt --output results.json
+
+# GUI
+pip install streamlit plotly
+streamlit run gui/app.py        # opens http://localhost:8501
 
 # Test
 pytest tests/ -v

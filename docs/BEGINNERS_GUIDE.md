@@ -995,6 +995,44 @@ python main.py benchmark
 
 ---
 
+## 10a. Running the Web GUI
+
+Agent4Target also includes a browser-based graphical interface. If you prefer clicking
+buttons and seeing charts over typing commands, the GUI is for you.
+
+### Install and launch
+
+```bash
+# Install GUI dependencies (one-time)
+pip install streamlit plotly
+
+# Launch
+streamlit run gui/app.py
+```
+
+Your browser will open automatically to **http://localhost:8501**.
+
+The same Docker containers (Neo4j and Redis) must be running before you start the GUI.
+
+### What you can do in the GUI
+
+| Page | What It Does |
+|---|---|
+| **Score Gene** | Type a gene name, pick a drug modality, click Score — see a gauge chart, radar chart, and all evidence in tabbed format |
+| **Batch Score** | Paste or upload a list of genes; scores all of them and shows a ranked table you can download as CSV or JSON |
+| **KG Statistics** | Shows how many nodes and edges are in the Neo4j knowledge graph |
+| **Health Check** | Tests whether Neo4j and Redis are running; tells you exactly how to fix any problems |
+| **About** | Quick reference for scoring formula, evidence weights, and data sources |
+
+### When to use GUI vs CLI
+
+Use the **GUI** for interactive exploration and presenting results to colleagues.
+Use the **CLI** for building the KG, running large batches, scripting, and benchmarking.
+
+> For the complete GUI reference, see `docs/GUI_GUIDE.md`.
+
+---
+
 ## 11. Reading the Output
 
 ### Single gene output (terminal)
@@ -1084,6 +1122,111 @@ combine Agent4Target scores with structural biology data.
 Yes. Create a new file in `sources/` that inherits from `BaseCollector`, implement the
 `collect()` method, add it to `agents/collector.py`'s `COLLECTORS` dict, and add its
 weight to `scoring/weights.py`.
+
+---
+
+## 12a. The Science Behind the Score
+
+This section explains *why* the algorithms we use actually work — connecting the intuitions
+from earlier sections to the biological reality of drug target discovery.
+
+### Why PageRank works for drug targets — the web analogy revisited
+
+When Google designed PageRank, the insight was: *a web page is important if other important
+web pages link to it.* You do not count a page's importance directly — you let importance
+propagate through the link structure.
+
+The same logic applies to proteins:
+- A drug exists for a protein → that protein has proven pharmacological importance (Tclin)
+- A protein that physically binds to many Tclin proteins is likely itself important in the
+  same biological processes
+- A protein that binds to proteins that bind to Tclin proteins inherits some of that
+  importance, at one remove
+- And so on, rippling outward through the PPI network
+
+Personalized PageRank is the mathematical formalization of this ripple. It lets importance
+flow from the ~610 known drug targets (Tclin seeds) outward through the entire protein
+network, and measures how much importance each protein accumulates.
+
+### Why PPI connectivity is the #1 predictor — the biology
+
+The DrugnomeAI study found that PPI network features outrank all other 320+ features for
+predicting druggability. Here is the biological reason:
+
+Proteins that become drug targets do not exist in isolation. They are almost always:
+- Members of signaling pathways with multiple other important proteins
+- Hub proteins with many interaction partners
+- Members of protein complexes with other disease-relevant proteins
+
+These structural properties mean that when pharma found one good target in a signaling
+pathway (e.g., EGFR), the other proteins in that pathway were subsequently investigated
+and often also became drug targets (ERBB2, MET, PIK3CA, etc.).
+
+The PPI network captures this "guilt by association" principle mathematically. A protein
+in the vicinity of many known drug targets is likely to be:
+1. Part of the same biological pathways (which are the ones that matter for disease)
+2. Expressed in the same tissues (where the disease manifests)
+3. Structurally similar in its "druggable" features (binding sites, accessibility)
+
+### The chicken-and-egg problem with literature bias
+
+Here is a subtle but important problem in drug target science:
+
+> Well-studied proteins look more important because more papers have been written about them.
+> More papers get written about them because they look important.
+> This is a self-reinforcing cycle.
+
+Consider a hypothetical Tdark protein — call it GENE_X. It has:
+- Almost no PubMed papers
+- No disease associations in Open Targets (because nobody studied it in disease)
+- No approved drugs (obviously — nobody studied it)
+- Low literature score (by definition)
+
+A literature-based scoring system would rank GENE_X very low. But GENE_X might interact
+directly with 12 Tclin targets in the PPI network. It might be structurally similar to
+known drug targets. It might be essential in some cancer cell lines.
+
+The low literature score does not reflect the protein's biological importance — it reflects
+the historical accident that no research group chose to study it. This bias systematically
+under-ranks potentially important dark genome proteins.
+
+### Why PPR avoids literature bias
+
+Personalized PageRank is computed entirely from the **structural topology of the PPI
+network**. It does not consult:
+- Publication counts
+- Number of citations
+- Database coverage
+
+The PPI network edges come from experimental measurements (co-immunoprecipitation, yeast
+two-hybrid, mass spectrometry) and from genomic context (which genes are often found near
+each other across multiple genomes). These measurements do not require that a protein has
+been extensively studied in a disease context.
+
+A Tdark protein that physically binds 10 Tclin proteins will receive a high PPR score
+*regardless of how many PubMed papers exist about it*. The network structure speaks for
+itself.
+
+This is why PPR is more powerful for discovering novel targets than literature-based
+approaches. It uses a different and largely orthogonal source of information.
+
+### The practical upshot
+
+The combination of PPR (network topology) and evidence score (direct measurements) gives
+the most complete picture:
+
+- **PPR says:** "This protein is structurally positioned near known drug targets." This
+  is valuable even for dark genome proteins with no direct experimental data.
+- **Evidence says:** "This protein has direct experimental validation — genetic links to
+  disease, existing drugs, essential in cancer cells." This confirms what PPR implies.
+
+A protein with both high PPR and high evidence score is a confident prioritization.
+A protein with high PPR but zero evidence is an intriguing hypothesis worth investigating.
+A protein with zero PPR but high evidence (rare, but possible for isolated therapeutic
+targets) is still a valid target — it simply does not benefit from network proximity.
+
+> **For the full mathematical treatment of PPR and all related algorithms, see
+> `docs/THEORY_AND_CONCEPTS.md`, which covers these topics in rigorous depth.**
 
 ---
 

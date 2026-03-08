@@ -325,6 +325,283 @@ with no evidence.
 
 ---
 
+## Part 8a: Mathematical Details
+
+This section provides the complete formal specification of the PPR algorithm as implemented
+in Agent4Target, including the exact formulas, normalization procedure, convergence
+analysis, and a worked numerical example.
+
+### The Full PPR Formula
+
+Personalized PageRank assigns each gene a score PPR(v | S) given a set of seed nodes S
+(the ~610 Tclin genes). The recursive definition is:
+
+```
+PPR(v | S) = (1 - alpha) * teleport(v) + alpha * Σ_{u: edge u→v} w(u,v) / W(u) * PPR(u | S)
+```
+
+Where:
+- `v` = the gene node being scored
+- `S` = set of seed nodes (all genes with pharos_tdl = 'Tclin')
+- `alpha` = damping factor, set to 0.85 via PAGERANK_ALPHA in .env
+- `teleport(v)` = 1/|S| if v is in S, else 0
+  (uniform distribution over seed nodes only)
+- `w(u,v)` = weight of edge from u to v (STRING confidence score, 0.0 to 1.0)
+- `W(u)` = sum of weights of all edges leaving u (weighted out-degree)
+- `Σ_{u: edge u→v}` = sum over all neighbors u that have an edge pointing to v
+
+Because PPI edges are **undirected** (the GDS projection uses `orientation: 'UNDIRECTED'`),
+each physical interaction A—B is treated as both A→B and B→A. This means W(u) = sum of
+confidence scores of all interactions involving u, and the sum receives contributions from
+both directions.
+
+**The teleportation term explained:**
+
+`(1 - alpha) * teleport(v)` = the "random jump" component.
+
+With probability `1 - alpha = 0.15`, the random walker teleports to a uniformly chosen
+seed node. For seed nodes (Tclin genes), `teleport(v) = 1/|S| ≈ 1/610 ≈ 0.00164`.
+For non-seed nodes, `teleport(v) = 0`.
+
+This means non-seed nodes accumulate score only through the network propagation term (the
+second term), not through direct teleportation. Seed nodes accumulate score from both
+teleportation and network propagation.
+
+**The propagation term explained:**
+
+`alpha * Σ_{u: edge u→v} w(u,v) / W(u) * PPR(u | S)` = the "follow-a-link" component.
+
+With probability `alpha = 0.85`, the random walker follows a random outgoing edge from its
+current position, weighted by edge confidence. A gene u that has already accumulated high
+PPR (because it is close to seeds) propagates that score to its neighbors.
+
+### How Neo4j GDS Implements It
+
+The implementation in `scoring/pagerank.py` uses two GDS calls:
+
+**Step 1: Project the PPI graph into GDS memory**
+
+```cypher
+CALL gds.graph.project(
+    'ppi-graph',
+    'Gene',
+    {
+        INTERACTS_WITH: {
+            orientation: 'UNDIRECTED',
+            properties: ['confidence']
+        }
+    }
+)
+YIELD graphName, nodeCount, relationshipCount
+```
+
+This creates an in-memory snapshot of all Gene nodes and INTERACTS_WITH edges. Only the
+`confidence` property is retained. The `orientation: 'UNDIRECTED'` instruction tells GDS
+to treat each stored edge as bidirectional, doubling the effective edge count.
+
+**Step 2: Stream PPR scores**
+
+```cypher
+CALL gds.pageRank.stream('ppi-graph', {
+    maxIterations: 20,
+    dampingFactor: 0.85,
+    sourceNodes: [<list of internal Neo4j node IDs for all Tclin genes>],
+    relationshipWeightProperty: 'confidence'
+})
+YIELD nodeId, score
+RETURN gds.util.asNode(nodeId).ensembl_id AS ensembl_id, score
+ORDER BY score DESC
+```
+
+The `sourceNodes` parameter is what makes this "personalized" — it restricts teleportation
+to the specified node IDs instead of all nodes. The `relationshipWeightProperty: 'confidence'`
+parameter causes the algorithm to use STRING confidence scores as edge weights rather than
+treating all edges equally.
+
+**The seed node IDs** are fetched once per session by `get_tclin_seed_nodes(driver)` and
+passed via LangGraph's `config["configurable"]["seed_node_ids"]`. This avoids re-querying
+Neo4j for the seed list on every scoring call during a batch run.
+
+### Normalization Procedure
+
+Raw PPR scores are not directly comparable across different graph configurations (different
+numbers of seed nodes, different network sizes). We normalize by dividing by the maximum
+score observed across all nodes:
+
+```
+normalized_PPR(v) = raw_PPR(v) / max_v{ raw_PPR(v) }
+```
+
+**Why we divide by the true maximum, not a fixed constant:**
+
+The maximum raw PPR score depends on:
+1. The number of seed nodes |S| (more seeds → higher raw scores for seed nodes)
+2. The damping factor alpha
+3. The topology and edge weights of the specific PPI graph loaded
+
+These quantities change across different KG builds. A full build (`--sources all`) with
+20,000 genes produces a different maximum than a partial build with 5,000 genes.
+
+The normalization ensures:
+- The gene with the highest raw PPR always gets normalized score = 1.0
+- All other genes are scored relative to that maximum
+- Scores are always in [0, 1]
+- Scores are comparable across different KG configurations
+
+**Implementation for single-gene scoring:**
+
+```python
+# From scoring/pagerank.py
+max_score = _get_max_ppr_score(driver, seed_node_ids, database)
+if max_score <= 0:
+    return 0.0
+return round(min(raw_score / max_score, 1.0), 6)
+```
+
+`_get_max_ppr_score` runs a second GDS pageRank call with `RETURN max(score) AS max_score`.
+This is a lightweight single-value aggregation.
+
+**Implementation for batch scoring:**
+
+```python
+# From scoring/pagerank.py (run_ppr_batch)
+all_scores = {r["ensembl_id"]: float(r["score"]) for r in records}
+max_score = max(all_scores.values()) if all_scores else 1.0
+if max_score == 0:
+    max_score = 1.0
+normalized = {eid: all_scores.get(eid, 0.0) / max_score for eid in ensembl_ids}
+```
+
+For batch scoring, a single GDS call returns scores for all genes simultaneously. The
+maximum is computed in Python from the returned records — no second GDS call is needed.
+
+### Convergence: How Many Iterations Are Needed
+
+PageRank converges iteratively. Starting from a uniform initialization (all nodes equal),
+each iteration applies the formula once to update all scores simultaneously.
+
+**Convergence rate:** The residual error after k iterations is bounded by:
+
+```
+max_error_k <= alpha^k * max_initial_error
+```
+
+Where `alpha = 0.85` is the damping factor. After k = 20 iterations:
+
+```
+max_error_20 <= 0.85^20 ≈ 0.0388
+```
+
+For a normalized score scale of [0, 1], this means per-node errors of at most ≈ 0.04 in
+absolute terms. Since scores are reported to 4 decimal places and used for ranking (not
+for precise numerical comparisons), this level of precision is entirely adequate.
+
+**Why increasing iterations beyond 20 has diminishing returns:**
+
+After 20 iterations the error is ~4%; after 30 iterations it is ~1.6%; after 50 it is
+~0.3%. The computational cost of each iteration is O(E) where E is the number of edges
+(~1 million). The benefit of going from 0.04 to 0.016 precision does not justify doubling
+the runtime.
+
+The `PAGERANK_ITERATIONS=20` setting can be increased in `.env` if you want higher
+precision for research purposes, but it is not recommended for routine scoring.
+
+### The Aggregation Formula with Example: EGFR
+
+Here is a complete step-by-step calculation of EGFR's small molecule score using realistic values.
+
+**Given inputs (from a fully built KG):**
+
+```
+ppr_score = 0.9000               (from gds.pageRank.stream, normalized)
+ppi_neighbors = 47               (STRING at confidence >= 0.4)
+tclin_neighbors = 8              (neighbors with is_known_drug_target = True)
+top_disease_score = 0.95         (lung adenocarcinoma from Open Targets)
+has_approved_drug = True         (erlotinib, gefitinib, osimertinib)
+gene_effect_mean = -0.45         (DepMap Chronos; selective = True)
+literature_score = 0.0           (placeholder, always zero)
+```
+
+**Step 1: Compute PPI Tclin fraction**
+
+```
+ppi_tclin_fraction = tclin_neighbors / ppi_neighbors
+                   = 8 / 47
+                   = 0.1702
+```
+
+**Step 2: Compute DepMap score**
+
+```
+raw_depmap = -gene_effect_mean = -(-0.45) = 0.45
+raw_depmap = clamp(0.45, 0.0, 1.0) = 0.45    (already in range)
+is_selective = True → multiply by 1.2: 0.45 * 1.2 = 0.54
+depmap_score = min(0.54, 1.0) = 0.54
+```
+
+**Step 3: Compute evidence score (small molecule weights)**
+
+```
+evidence_score =
+    0.40 * ppi_tclin_fraction       = 0.40 * 0.1702 = 0.0681
+  + 0.25 * top_disease_score        = 0.25 * 0.9500 = 0.2375
+  + 0.20 * approved_drug_flag       = 0.20 * 1.0000 = 0.2000
+  + 0.10 * depmap_score             = 0.10 * 0.5400 = 0.0540
+  + 0.05 * literature_score         = 0.05 * 0.0000 = 0.0000
+                                    ─────────────────────────
+                                               total = 0.5596
+```
+
+No modality adjustments for small_molecule (base weights, no bonuses or penalties).
+
+`evidence_score = 0.5596`
+
+**Step 4: Fuse PPR and evidence**
+
+```
+small_molecule_score = 0.5 * ppr_score + 0.5 * evidence_score
+                     = 0.5 * 0.9000    + 0.5 * 0.5596
+                     = 0.4500          + 0.2798
+                     = 0.7298
+```
+
+Rounded to 4 decimal places: `0.7298`
+
+**Note on this example:** The EGFR values shown are illustrative. Actual scores depend on
+the exact set of STRING neighbors loaded (varies by `string_min_score` and `string_limit`
+settings), the specific DepMap CSV version, and the Open Targets API snapshot at the time
+of the KG build. Real EGFR scores typically range from 0.85–0.95 with a full build.
+
+**Step 5 (optional): monoclonal_antibody modality**
+
+EGFR has `is_membrane = True` (it is a transmembrane receptor). Antibody weights apply:
+
+```
+evidence_score_base = (recalculate with antibody weights):
+    0.35 * 0.1702 = 0.0596
+  + 0.20 * 0.9500 = 0.1900
+  + 0.15 * 1.0000 = 0.1500
+  + 0.08 * 0.5400 = 0.0432
+  + 0.02 * 0.0000 = 0.0000
+                    ──────
+               base = 0.4428
+
+surface_bonus = 0.20   (from ANTIBODY_WEIGHTS)
+is_membrane = True → add surface_bonus * 0.5: 0.4428 + 0.20 * 0.5 = 0.4428 + 0.1000 = 0.5428
+
+antibody_evidence_score = 0.5428
+
+antibody_score = 0.5 * 0.9000 + 0.5 * 0.5428
+              = 0.4500 + 0.2714
+              = 0.7214
+```
+
+The antibody score is similar to (or slightly below) the small molecule score for EGFR
+because EGFR is membrane-accessible (full bonus), but the antibody base weights are lower
+for most evidence components.
+
+---
+
 ## Part 9: Relationship to DrugnomeAI
 
 The DrugnomeAI paper (included as `s42003-022-04245-4.pdf`) trained a **Gradient Boosting
