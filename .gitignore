@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+
+# Data (large files)
+data/depmap/*.csv
+data/depmap/*.gz
+
+# Results
+results*.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Jupyter
+.ipynb_checkpoints/
+notebooks/.ipynb_checkpoints/
+
+# Docker volumes (local)
+neo4j_data/
+redis_data/
+
+# OS
+.DS_Store
+Thumbs.db
