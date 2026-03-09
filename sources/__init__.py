@@ -4,6 +4,7 @@ from .string_db import StringDBCollector
 from .dgidb import DGIdbCollector
 from .pharos import PharosCollector
 from .depmap import DepMapCollector
+from .harmonizome import HarmonizomeCollector
 
 __all__ = [
     "BaseCollector",
@@ -12,4 +13,5 @@ __all__ = [
     "DGIdbCollector",
     "PharosCollector",
     "DepMapCollector",
+    "HarmonizomeCollector",
 ]

@@ -18,6 +18,8 @@
 8. [Every File Explained](#8-every-file-explained)
 9. [The Database — Why a Graph?](#9-the-database-why-a-graph)
 10. [How to Set It Up and Run It](#10-how-to-set-it-up-and-run-it)
+10a. [Running the Web GUI](#10a-running-the-web-gui)
+10b. [Real-World Setup Story — What Actually Happens](#10b-real-world-setup-story--what-actually-happens-and-how-to-fix-it)
 11. [Reading the Output](#11-reading-the-output)
 12. [Common Questions](#12-common-questions)
 13. [Concept Map — How Everything Connects](#13-concept-map)
@@ -1030,6 +1032,305 @@ Use the **GUI** for interactive exploration and presenting results to colleagues
 Use the **CLI** for building the KG, running large batches, scripting, and benchmarking.
 
 > For the complete GUI reference, see `docs/GUI_GUIDE.md`.
+
+---
+
+## 10b. Real-World Setup Story — What Actually Happens (and How to Fix It)
+
+> **Why this section exists:** Section 10 shows the ideal path. Reality is messier.
+> This section documents every issue encountered during a real first-time setup on Windows,
+> with exact error messages and exact fixes. If something breaks for you, start here.
+
+---
+
+### The Full Journey, Step by Step
+
+#### Step 0: Activate the virtual environment
+
+```powershell
+# In PowerShell from the project root:
+& C:/Users/<YourName>/Desktop/Agent4target/venv/Scripts/Activate.ps1
+# Prompt should change to: (venv) PS C:\...\Agent4target>
+```
+
+---
+
+#### Step 1: Check Docker Desktop is actually running
+
+Before anything else, open **Docker Desktop** and wait until it shows **"Engine running"**
+in the bottom-left corner. If Docker Desktop is closed, `docker compose up -d` produces
+no output and no containers start — silently.
+
+```powershell
+docker compose up -d
+docker compose ps      # should show two services
+```
+
+**If you see no containers listed**, Docker Desktop is not running. Start it and retry.
+
+---
+
+#### Step 2: Why Neo4j crashes on first start (and the fix)
+
+Running `docker compose ps` after the first `up -d` might show:
+
+```
+NAME        STATUS
+a4t_redis   Up (healthy)
+a4t_neo4j   Exited (1)
+```
+
+Check the Neo4j logs:
+
+```powershell
+docker logs a4t_neo4j
+```
+
+You will see:
+
+```
+Failed to read config: Unrecognized setting. No declared setting with name:
+server.memory.pagecache_size.
+```
+
+**Root cause:** The `docker-compose.yml` originally had a double-underscore in
+`NEO4J_server_memory_pagecache__size`. In Neo4j's environment variable convention,
+double-underscore (`__`) maps to an underscore in the config name — but the correct
+config key is `server.memory.pagecache.size` (dot-separated, no underscore). The fix
+is to use a single underscore before `size`:
+
+```yaml
+# WRONG (double underscore → pagecache_size)
+NEO4J_server_memory_pagecache__size: "1G"
+
+# CORRECT (single underscore → pagecache.size)
+NEO4J_server_memory_pagecache_size: "1G"
+```
+
+This fix is already applied in the current `docker-compose.yml`. If you cloned an older
+version, make sure your file has `NEO4J_server_memory_pagecache_size` (one underscore).
+
+---
+
+#### Step 3: Running two projects on the same machine (port isolation)
+
+If you run another Neo4j or Redis project on the same computer, both projects try to bind
+the same ports and one will fail silently. Agent4Target uses **dedicated offset ports**
+to avoid conflicts:
+
+| Service | Default port | Agent4Target port |
+|---|---|---|
+| Neo4j Browser | 7474 | **7476** |
+| Neo4j Bolt | 7687 | **7689** |
+| Redis | 6379 | **6380** |
+
+These are already set in `docker-compose.yml`. Your `.env` file must match:
+
+```env
+NEO4J_URI=bolt://localhost:7689
+REDIS_URL=redis://localhost:6380
+```
+
+**To create your `.env` file** (first time only):
+
+```powershell
+# In the project root — copies the example with the correct ports already set
+cp .env.example .env
+```
+
+Then open `.env` and fill in your OpenAI API key if you want explanations:
+
+```env
+LLM_API_KEY=sk-...        # optional — leave blank to use rule-based explanations
+LLM_MODEL=gpt-4o-mini     # or gpt-4o, gpt-4.1, etc.
+```
+
+---
+
+#### Step 4: Verify both databases are healthy
+
+```powershell
+# Wait ~60 seconds after docker compose up -d for Neo4j to initialize, then:
+docker exec a4t_redis redis-cli -p 6379 ping
+# Expected: PONG
+
+docker exec a4t_neo4j cypher-shell -u neo4j -p agent4target "RETURN 1"
+# Expected: 1
+```
+
+Neo4j browser is also available at **http://localhost:7476** (not 7474).
+Login: `neo4j` / `agent4target`
+
+---
+
+#### Step 5: Download the full gene list (required for meaningful results)
+
+The bootstrap set hardcoded in `builder.py` contains only **6 genes** — enough to test
+the pipeline but not enough to produce useful science. To get all ~19,000 human
+protein-coding genes:
+
+```powershell
+python main.py fetch-genes --output data/genes.csv
+```
+
+Expected output:
+
+```
+[gene_list] Fetching human protein-coding genes from MyGene.info …
+[gene_list]   1000/20599 fetched …
+[gene_list]   2000/20599 fetched …
+  ...
+[gene_list] Done — 19XXX genes retrieved.
+Saved 19XXX genes → data\genes.csv
+```
+
+**If you see `Done — 0 genes retrieved`:** The query syntax was wrong in older versions.
+The fix (already applied) was changing `type_of_gene:protein_coding` →
+`taxid:9606 AND type_of_gene:protein-coding`. Make sure your `utils/gene_list.py`
+uses that query.
+
+---
+
+#### Step 6: Build the knowledge graph
+
+You have two options depending on your time and goals:
+
+**Option A — Quick smoke test (6 bootstrap genes, ~5 minutes):**
+
+```powershell
+python main.py build-kg --sources all
+```
+
+This runs with the hardcoded seed genes (EGFR, BRAF, PTEN, TP53, KRAS, MYC).
+Good for verifying the pipeline works end-to-end before committing to the full build.
+
+**Option B — Full knowledge graph (~19K genes, several hours):**
+
+```powershell
+# Recommended: build in two passes so you can verify after each
+python main.py build-kg --gene-file data/genes.csv --sources string,pharos
+python main.py build-kg --gene-file data/genes.csv --sources opentargets,dgidb
+# Add depmap last (requires a large CSV download ~1GB on first run)
+python main.py build-kg --gene-file data/genes.csv --sources depmap
+```
+
+**Why split into passes?** Each pass is idempotent (safe to re-run — uses `MERGE` not
+`INSERT`). If a pass fails halfway due to a network error, re-running it continues from
+where it left off without duplicating data.
+
+After each pass, check progress:
+
+```powershell
+python main.py kg-stats
+```
+
+Target numbers after the full build:
+
+| Metric | Expected count |
+|---|---|
+| Gene nodes | ~19,000 |
+| Drug nodes | ~10,000 |
+| Disease nodes | ~15,000 |
+| PPI edges | ~500,000 |
+| Drug-Gene edges | ~50,000 |
+| Disease-Gene edges | ~200,000 |
+| Tclin genes | ~600 |
+
+---
+
+#### Step 7: Understanding the diagnostic output
+
+The build prints a summary line before loading into Neo4j:
+
+```
+[builder] Collected totals — genes:6, PPI edges:300, disease assocs:45, drug ints:12
+```
+
+If `disease assocs:0` and `drug ints:0` after a full build, OpenTargets or DGIdb
+API calls are failing silently. Check your internet connection and re-run with just
+those sources:
+
+```powershell
+python main.py build-kg --gene-file data/genes.csv --sources opentargets
+```
+
+---
+
+#### Step 8: Score your first gene
+
+```powershell
+# Single gene with explanation
+python main.py score EGFR --modality small_molecule --explain
+
+# Batch score
+python main.py score --batch data/genes.csv --output results.json --workers 4
+```
+
+EGFR is the canonical smoke test. It should score **> 0.80** for `small_molecule` because
+it has approved drugs (gefitinib, erlotinib), many PPI neighbors, and is PHAROS Tclin.
+
+---
+
+#### Step 9: DepMap download — what to expect and what to do if it hangs
+
+DepMap requires downloading a **~1 GB CSV file** from the Broad Institute. This only
+happens once (the file is cached at `data/depmap/CRISPRGeneEffect.csv`). On a slow
+connection it can take 10–20 minutes.
+
+**If you see the "Downloading" message repeating many times and the build appears stuck,**
+the download is likely failing due to a timeout or connectivity issue. Press `Ctrl+C`
+and either:
+
+- **Skip DepMap** (recommended for first run):
+  ```powershell
+  python main.py build-kg --gene-file data/genes.csv --sources string,pharos,opentargets,dgidb
+  ```
+- **Add DepMap separately** once the rest of the KG is built:
+  ```powershell
+  python main.py build-kg --gene-file data/genes.csv --sources depmap
+  ```
+
+The build uses streaming download with a 10-minute timeout and shows live progress:
+```
+[depmap] Downloading DepMap CRISPR gene effect data → data\depmap\CRISPRGeneEffect.csv
+[depmap] This is a large file (~1 GB). Please wait...
+[depmap]   243 MB downloaded...
+```
+
+**OpenAI API key is not needed for `build-kg` at all.** It is only used when you run
+`python main.py score GENE --explain`. If `LLM_API_KEY` is blank in `.env`, the explainer
+falls back to a rule-based summary automatically.
+
+---
+
+#### Summary: The Minimal Working Sequence
+
+```powershell
+# 1. Start Docker Desktop (GUI) — wait for "Engine running"
+
+# 2. Start containers
+docker compose up -d
+
+# 3. Wait 60s, verify
+docker exec a4t_neo4j cypher-shell -u neo4j -p agent4target "RETURN 1"
+
+# 4. Create .env (first time only)
+cp .env.example .env
+# Edit .env: add LLM_API_KEY if you want explanations
+
+# 5. Get gene list
+python main.py fetch-genes --output data/genes.csv
+
+# 6. Build KG (full — takes hours; or omit --gene-file for 6-gene smoke test)
+python main.py build-kg --gene-file data/genes.csv --sources string,pharos
+python main.py build-kg --gene-file data/genes.csv --sources opentargets,dgidb,depmap
+
+# 7. Verify
+python main.py kg-stats
+
+# 8. Score
+python main.py score EGFR --modality small_molecule --explain
+```
 
 ---
 

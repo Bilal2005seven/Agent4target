@@ -31,7 +31,8 @@ class KGLoader:
             g.uniprot_id   = row.uniprot_id,
             g.pharos_tdl   = row.pharos_tdl,
             g.is_membrane  = row.is_membrane,
-            g.is_secreted  = row.is_secreted
+            g.is_secreted  = row.is_secreted,
+            g.gene_family  = row.gene_family
         """
         self._run(cypher, {"rows": genes})
         print(f"[loader] Merged {len(genes)} Gene nodes.")
@@ -69,12 +70,13 @@ class KGLoader:
 
     def merge_ppi_edges(self, edges: list[dict]) -> None:
         """
-        edges: list of dicts with keys gene_a (ensembl), gene_b (ensembl), confidence
+        edges: list of dicts with keys gene_a (ensembl_id), gene_b_symbol (symbol), confidence
+        Neighbor genes are stub-merged by symbol so the relationship can always be created.
         """
         cypher = """
         UNWIND $rows AS row
         MATCH (a:Gene {ensembl_id: row.gene_a})
-        MATCH (b:Gene {ensembl_id: row.gene_b})
+        MERGE (b:Gene {symbol: row.gene_b_symbol})
         MERGE (a)-[r:INTERACTS_WITH]-(b)
         SET r.confidence = row.confidence,
             r.source     = row.source

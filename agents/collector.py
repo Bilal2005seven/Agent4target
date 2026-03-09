@@ -8,7 +8,7 @@ import concurrent.futures
 from typing import Any
 
 from .state import AgentState
-from sources import OpenTargetsCollector, StringDBCollector, DGIdbCollector, PharosCollector, DepMapCollector
+from sources import OpenTargetsCollector, StringDBCollector, DGIdbCollector, PharosCollector, DepMapCollector, HarmonizomeCollector
 
 # Module-level singleton collectors (reuse HTTP sessions)
 _ot = OpenTargetsCollector()
@@ -16,6 +16,7 @@ _str = StringDBCollector()
 _dgi = DGIdbCollector()
 _pharos = PharosCollector()
 _depmap = DepMapCollector()
+_harmonizome = HarmonizomeCollector()
 
 COLLECTORS = {
     "open_targets": _ot,
@@ -23,6 +24,7 @@ COLLECTORS = {
     "dgidb": _dgi,
     "pharos": _pharos,
     "depmap": _depmap,
+    "harmonizome": _harmonizome,
 }
 
 

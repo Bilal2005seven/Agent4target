@@ -143,6 +143,15 @@ def normalize_agent(state: AgentState, config: dict | None = None) -> AgentState
     is_membrane = pharos_data.get("is_membrane", False)
     is_secreted = pharos_data.get("is_secreted", False)
 
+    # Step 7: Harmonizome — pathways + gene family
+    harmonizome_data = evidence_raw.get("harmonizome", {})
+    pathways = [
+        pw["pathway_name"]
+        for pw in harmonizome_data.get("pathways", [])
+        if isinstance(pw, dict) and pw.get("pathway_name")
+    ]
+    gene_family = harmonizome_data.get("gene_family", "")
+
     sources_queried = [k for k in evidence_raw if not evidence_raw[k].get("error")]
 
     bundle = EvidenceBundle(
@@ -157,6 +166,8 @@ def normalize_agent(state: AgentState, config: dict | None = None) -> AgentState
         depmap=depmap,
         is_membrane=is_membrane,
         is_secreted=is_secreted,
+        pathways=pathways,
+        gene_family=gene_family,
         sources_queried=sources_queried,
     )
 

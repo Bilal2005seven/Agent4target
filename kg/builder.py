@@ -17,6 +17,7 @@ from sources import (
     DGIdbCollector,
     PharosCollector,
     DepMapCollector,
+    HarmonizomeCollector,
 )
 
 
@@ -48,6 +49,8 @@ class KGBuilder:
             self.collectors["pharos"] = PharosCollector()
         if "depmap" in self.sources:
             self.collectors["depmap"] = DepMapCollector()
+        if "harmonizome" in self.sources:
+            self.collectors["harmonizome"] = HarmonizomeCollector()
 
     def build(self, gene_list: list[dict]) -> None:
         """
@@ -60,6 +63,7 @@ class KGBuilder:
         ppi_edges_all: list[dict] = []
         disease_assocs_all: list[dict] = []
         drug_ints_all: list[dict] = []
+        pathway_memberships_all: list[dict] = []
 
         print(f"[builder] Processing {len(gene_list)} genes across {list(self.collectors.keys())} sources...")
 
@@ -76,8 +80,11 @@ class KGBuilder:
                     ppi_edges_all.extend(result.get("ppi_edges", []))
                     disease_assocs_all.extend(result.get("disease_assocs", []))
                     drug_ints_all.extend(result.get("drug_ints", []))
+                    pathway_memberships_all.extend(result.get("pathway_memberships", []))
                 except Exception as exc:
                     print(f"[builder] ERROR for {gene['symbol']}: {exc}")
+
+        print(f"[builder] Collected totals — genes:{len(gene_nodes)}, PPI edges:{len(ppi_edges_all)}, disease assocs:{len(disease_assocs_all)}, drug ints:{len(drug_ints_all)}")
 
         # Bulk merge
         if gene_nodes:
@@ -96,6 +103,8 @@ class KGBuilder:
             self.loader.merge_disease_gene_edges(disease_assocs_all)
         if drug_ints_all:
             self.loader.merge_drug_gene_edges(drug_ints_all)
+        if pathway_memberships_all:
+            self.loader.merge_pathway_edges(pathway_memberships_all)
 
         print(f"[builder] KG build complete. {len(gene_nodes)} genes loaded.")
 
@@ -111,10 +120,12 @@ class KGBuilder:
                 "pharos_tdl": "Tdark",
                 "is_membrane": False,
                 "is_secreted": False,
+                "gene_family": "",
             },
             "ppi_edges": [],
             "disease_assocs": [],
             "drug_ints": [],
+            "pathway_memberships": [],
         }
 
         # Run all collectors
@@ -132,10 +143,10 @@ class KGBuilder:
 
             elif name == "string":
                 for neighbor in data.get("ppi_neighbors", []):
-                    if neighbor.ensembl_id:
+                    if neighbor.gene_symbol:
                         results["ppi_edges"].append({
                             "gene_a": ensembl_id,
-                            "gene_b": neighbor.ensembl_id,
+                            "gene_b_symbol": neighbor.gene_symbol,
                             "confidence": neighbor.confidence,
                             "source": "string_db",
                         })
@@ -169,5 +180,27 @@ class KGBuilder:
                             "interaction_type": di.interaction_type,
                             "approved": di.approved,
                         })
+
+            elif name == "harmonizome":
+                # Gene family → stored on Gene node
+                if data.get("gene_family"):
+                    results["gene_node"]["gene_family"] = data["gene_family"]
+                # Pathways → MEMBER_OF edges
+                for pw in data.get("pathways", []):
+                    results["pathway_memberships"].append({
+                        "ensembl_id": ensembl_id,
+                        "pathway_id": pw["pathway_id"],
+                        "pathway_name": pw["pathway_name"],
+                    })
+                # DrugBank drugs — no ChEMBL ID so go into drug_ints
+                # only if drug_name is non-empty (Harmonizome has no IDs to dedup on)
+                for di in data.get("drug_interactions", []):
+                    results["drug_ints"].append({
+                        "chembl_id": f"hzm:{di.drug_name.lower().replace(' ', '_')}",
+                        "name": di.drug_name,
+                        "ensembl_id": ensembl_id,
+                        "interaction_type": di.interaction_type,
+                        "approved": di.approved,
+                    })
 
         return results

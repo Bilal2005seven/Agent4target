@@ -63,6 +63,14 @@ class EvidenceBundle(BaseModel):
     depmap: DepMapEssentiality | None = None
     is_secreted: bool = False
     is_membrane: bool = False
+    pathways: list[str] = Field(
+        default_factory=list,
+        description="Pathway names from KEGG/BioCarta via Harmonizome",
+    )
+    gene_family: str = Field(
+        default="",
+        description="HGNC root gene family (e.g. 'Receptor kinases')",
+    )
     sources_queried: list[str] = Field(default_factory=list)
 
     @property

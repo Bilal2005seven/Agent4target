@@ -19,7 +19,7 @@ BATCH_SIZE = 1000
 
 
 def fetch_human_genes(
-    gene_type: str = "protein_coding",
+    gene_type: str = "protein-coding",
     batch_size: int = BATCH_SIZE,
 ) -> list[dict]:
     """
@@ -35,8 +35,7 @@ def fetch_human_genes(
 
     while True:
         params = {
-            "q": f"type_of_gene:{gene_type}",
-            "species": "human",
+            "q": f"taxid:9606 AND type_of_gene:{gene_type}",
             "fields": "symbol,ensembl.gene",
             "size": batch_size,
             "from": offset,
