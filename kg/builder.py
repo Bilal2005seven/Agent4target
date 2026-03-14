@@ -152,7 +152,11 @@ class KGBuilder:
                         })
 
             elif name == "opentargets":
-                for da in data.get("disease_associations", []):
+                disease_list = data.get("disease_associations", [])
+                drug_list = data.get("drug_interactions", [])
+                if not disease_list and not drug_list and "error" not in data:
+                    print(f"[builder] opentargets: no disease/drug data for {symbol}")
+                for da in disease_list:
                     results["disease_assocs"].append({
                         "efo_id": da.disease_id,
                         "name": da.disease_name,
@@ -160,10 +164,12 @@ class KGBuilder:
                         "score": da.score,
                         "evidence_types": da.evidence_types,
                     })
-                for di in data.get("drug_interactions", []):
-                    if di.drug_chembl_id:
+                for di in drug_list:
+                    # Use ChEMBL ID if present, otherwise fall back to a synthetic key
+                    chembl_id = di.drug_chembl_id or f"ot:{di.drug_name.lower().replace(' ', '_')}"
+                    if di.drug_name:
                         results["drug_ints"].append({
-                            "chembl_id": di.drug_chembl_id,
+                            "chembl_id": chembl_id,
                             "name": di.drug_name,
                             "ensembl_id": ensembl_id,
                             "interaction_type": di.interaction_type,
@@ -172,9 +178,11 @@ class KGBuilder:
 
             elif name == "dgidb":
                 for di in data.get("drug_interactions", []):
-                    if di.drug_chembl_id:
+                    # Use ChEMBL ID if present, otherwise fall back to a synthetic key
+                    chembl_id = di.drug_chembl_id or f"dgidb:{di.drug_name.lower().replace(' ', '_')}"
+                    if di.drug_name:
                         results["drug_ints"].append({
-                            "chembl_id": di.drug_chembl_id,
+                            "chembl_id": chembl_id,
                             "name": di.drug_name,
                             "ensembl_id": ensembl_id,
                             "interaction_type": di.interaction_type,

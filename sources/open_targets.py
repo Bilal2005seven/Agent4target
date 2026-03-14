@@ -18,7 +18,7 @@ query TargetInfo($ensemblId: String!) {
       modality
       value
     }
-    knownDrugs(size: 50) {
+    knownDrugs {
       rows {
         drug {
           id
@@ -29,7 +29,7 @@ query TargetInfo($ensemblId: String!) {
         drugType
       }
     }
-    associatedDiseases(size: 20) {
+    associatedDiseases(page: { index: 0, size: 20 }) {
       rows {
         disease {
           id
@@ -37,7 +37,7 @@ query TargetInfo($ensemblId: String!) {
         }
         score
         datatypeScores {
-          componentId
+          id
           score
         }
       }
@@ -58,6 +58,7 @@ class OpenTargetsCollector(BaseCollector):
 
         target = data.get("target")
         if not target:
+            print(f"[open_targets] WARNING: no target found for ensemblId={ensembl_id} ({gene_symbol})")
             return {"disease_associations": [], "drug_interactions": [], "tractability": []}
 
         disease_assocs = self._parse_diseases(target.get("associatedDiseases", {}).get("rows", []))
@@ -76,7 +77,7 @@ class OpenTargetsCollector(BaseCollector):
         for row in rows:
             disease = row.get("disease", {})
             evidence_types = [
-                d["componentId"]
+                d["id"]
                 for d in row.get("datatypeScores", [])
                 if d.get("score", 0) > 0
             ]
